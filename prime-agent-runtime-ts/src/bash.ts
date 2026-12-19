@@ -40,14 +40,20 @@ export class BashHandle implements PromiseLike<BashResult> {
   private noticeSent = false;
   private stopped = false;
   private closed = false;
+  private readonly owner: { remember: (handle: BashHandle) => void };
+  private readonly options: BashRuntimeOptions;
+  private readonly cellId: string | null;
 
   constructor(
     command: string,
-    private readonly owner: { remember: (handle: BashHandle) => void },
-    private readonly options: BashRuntimeOptions,
-    private readonly cellId: string | null,
+    owner: { remember: (handle: BashHandle) => void },
+    options: BashRuntimeOptions,
+    cellId: string | null,
   ) {
     this.command = command;
+    this.owner = owner;
+    this.options = options;
+    this.cellId = cellId;
     this.promise = new Promise<BashResult>(resolve => { this.resolveResult = resolve; });
     const configuredShell = process.env.PRIME_AGENT_BASH_SHELL;
     const windows = process.platform === 'win32';

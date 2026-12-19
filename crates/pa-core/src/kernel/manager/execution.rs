@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     anyhow, json, live_kernels, lock, parse_sent_agent_message, AbortSignal, ActiveExecution,
-    Admission, Arc, AsyncWriteExt, Duration, ExecuteResult, ExecuteStatus, Inner, Instant,
+    Admission, Arc, Duration, ExecuteResult, ExecuteStatus, Inner, Instant,
     InternalExecuteResult, LateSentAgentMessageCallback, Lifecycle, Signal, Value,
     AGENT_MESSAGE_DISPLAY_MIME, KERNEL_BUSY_AFTER_INTERRUPT_MESSAGE,
     KERNEL_BUSY_BACKGROUND_CELL_MESSAGE, KERNEL_BUSY_INTERRUPT_INTERVAL_MS,
@@ -16,22 +16,13 @@ use super::{
 impl Inner {
     /// Write one JSON-lines request frame; completes when the OS accepted the bytes.
     pub(crate) async fn write_line(&self, frame: &Value) -> anyhow::Result<()> {
-        let stdin = {
+        let writer = {
             let child = lock(&self.child);
-            child
-                .as_ref()
-                .map(|c| c.stdin.clone())
-                .ok_or_else(|| anyhow!("Kernel stdin is not connected"))?
+            child.as_ref().map(|child| child.writer.clone()).ok_or_else(|| anyhow!("Kernel writer is not connected"))?
         };
-        let mut guard = stdin.lock().await;
-        let Some(stdin) = guard.as_mut() else {
-            return Err(anyhow!("Kernel stdin is not connected"));
-        };
-        let mut line = frame.to_string();
-        line.push('\n');
-        stdin.write_all(line.as_bytes()).await?;
-        stdin.flush().await?;
-        Ok(())
+        let mut guard = writer.lock().await;
+        let Some(writer) = guard.as_mut() else { return Err(anyhow!("Kernel writer is not connected")); };
+        writer.write_frame(frame).await
     }
 
     pub(crate) async fn interrupt(&self, id: Option<&str>) -> anyhow::Result<()> {

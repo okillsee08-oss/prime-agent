@@ -186,13 +186,9 @@ impl Inner {
         *lock(&self.stderr_log) = None;
         let child = lock(&self.child).take();
         if let Some(child) = child {
-            // Dropping the write pipe signals EOF to the child's stdin reader;
-            // closing stdin is equivalent to a shutdown request.
-            if let Ok(mut stdin) = child.stdin.try_lock() {
-                *stdin = None;
-            }
+            if let Ok(mut writer) = child.writer.try_lock() { *writer = None; }
             let pid = child.pid;
-            let signaled = kill_process(pid, kill_signal);
+            let signaled = if child.process_group { crate::platform::process::signal_process_group(pid, kill_signal) } else { kill_process(pid, kill_signal) };
             // Inactive only when the signal proved the pid still named our child.
             if pid > 0 && signaled {
                 orphan_journal::record_orphan_process_state(pid, false);

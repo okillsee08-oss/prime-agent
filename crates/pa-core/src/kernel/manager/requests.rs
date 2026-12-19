@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     anyhow, json, lock, merge_signals, oneshot, AbortSignal, ActiveExecution, Admission, Arc,
-    AsyncWriteExt, AtomicBool, Duration, ExecBuffers, ExecuteOptions, ExecuteResult, ExecuteStatus,
+    AtomicBool, Duration, ExecBuffers, ExecuteOptions, ExecuteResult, ExecuteStatus,
     Instant, InternalExecuteResult, KernelStartOptions, Mutex, ReplKernelManager, Request,
     DEFAULT_MAX_OUTPUT_CHARS, KERNEL_ABORT_GRACE_MS,
 };
@@ -501,28 +501,16 @@ impl ReplKernelManager {
         let mut frame = request.to_json();
         frame["id"] = json!(request_id);
 
-        let (mut send_task, stdin_retire) = {
-            let writer = lock(&self.inner.child).as_ref().map(|c| c.stdin.clone());
-            let Some(stdin) = writer else {
-                self.inner.remove_active_execution(&execution);
-                return Err(anyhow!("Kernel stdin is not connected"));
-            };
-            let mut line = frame.to_string();
-            line.push('\n');
-            // The retire handle below must name this exact kernel's stream;
-            // re-deriving it from `child` later could reach a restarted
-            // kernel's stdin.
-            let stdin_retire = stdin.clone();
+        let (mut send_task, writer_retire) = {
+            let writer = lock(&self.inner.child).as_ref().map(|child| child.writer.clone());
+            let Some(writer) = writer else { self.inner.remove_active_execution(&execution); return Err(anyhow!("Kernel writer is not connected")); };
+            let writer_retire = writer.clone();
             let send_task = tokio::spawn(async move {
-                let mut guard = stdin.lock().await;
-                let Some(stdin) = guard.as_mut() else {
-                    return Err(anyhow!("Kernel stdin is not connected"));
-                };
-                stdin.write_all(line.as_bytes()).await?;
-                stdin.flush().await?;
-                Ok(())
+                let mut guard = writer.lock().await;
+                let Some(writer) = guard.as_mut() else { return Err(anyhow!("Kernel writer is not connected")); };
+                writer.write_frame(&frame).await
             });
-            (send_task, stdin_retire)
+            (send_task, writer_retire)
         };
 
         let mut settled_result: Option<anyhow::Result<InternalExecuteResult>> = None;
@@ -539,7 +527,7 @@ impl ReplKernelManager {
                     };
                     let early_settle = matches!(&settled, Ok(result) if result.result.status == ExecuteStatus::Aborted);
                     if early_settle {
-                        // A blocked request writer would otherwise retain stdin's
+                        // A blocked request writer would otherwise retain the writer
                         // mutex after the caller returned, wedging shutdown too.
                         send_task.abort();
                         // A cancelled write leaves the request unsent or
@@ -549,7 +537,7 @@ impl ReplKernelManager {
                         if matches!(send_task.await, Err(e) if e.is_cancelled()) {
                             // Detached: a queued stdin writer must not park this request.
                             tokio::spawn(async move {
-                                *stdin_retire.lock().await = None;
+                                *writer_retire.lock().await = None;
                             });
                         }
                         settled_result = Some(settled);

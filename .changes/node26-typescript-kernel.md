@@ -1,0 +1,1 @@
+- Add an experimental Node.js 26 TypeScript execution kernel with a Go Unix-socket supervisor; this draft currently has limited MCP, background-shell, interrupt, and packaging parity with the Python runtime.

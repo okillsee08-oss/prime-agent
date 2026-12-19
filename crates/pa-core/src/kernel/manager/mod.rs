@@ -1,7 +1,6 @@
-//! Kernel client for the REPL runtime: the kernel is a JSON-lines subprocess
-//! (`python -m rlm.repl`) — requests on stdin, events on stdout, stderr kept
-//! as a diagnostics tail. The protocol is documented in
-//! prime-agent-runtime/src/rlm/repl.md (protocol version 3).
+//! Kernel client for the persistent TypeScript runtime. Unix builds use a Go
+//! supervisor and JSON-RPC 2.0 over a private socket; explicitly selected Python
+//! interpreters retain the legacy pipe transport for compatibility tests.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +11,7 @@ use std::io::Write;
 
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Notify};
 
 use crate::kernel::cancellation::{merge_signals, AbortSignal};
@@ -447,14 +446,33 @@ struct Guarded {
     active_executions: Vec<Arc<ActiveExecution>>,
 }
 
+pub(crate) enum ChildTransport {
+    Pipes,
+    #[cfg(unix)]
+    UnixSocket { stream: tokio::net::UnixStream, socket_dir: tempfile::TempDir },
+}
+pub(crate) enum KernelWriter {
+    Pipe(tokio::process::ChildStdin),
+    #[cfg(unix)]
+    UnixSocket(tokio::net::unix::OwnedWriteHalf),
+}
+impl KernelWriter {
+    pub(crate) async fn write_frame(&mut self, frame: &Value) -> anyhow::Result<()> {
+        let outbound = match self { Self::Pipe(_) => frame.clone(), #[cfg(unix)] Self::UnixSocket(_) => json!({"jsonrpc":"2.0","method":"kernel.request","params":frame}) };
+        let mut line = outbound.to_string(); line.push('\n');
+        match self { Self::Pipe(w) => { w.write_all(line.as_bytes()).await?; w.flush().await?; }, #[cfg(unix)] Self::UnixSocket(w) => { w.write_all(line.as_bytes()).await?; w.flush().await?; } }
+        Ok(())
+    }
+}
 struct ChildHandle {
     pid: i32,
-    stdin: Arc<tokio::sync::Mutex<Option<tokio::process::ChildStdin>>>,
+    writer: Arc<tokio::sync::Mutex<Option<KernelWriter>>>,
     exit_rx: tokio::sync::watch::Receiver<Option<ExitInfo>>,
+    process_group: bool,
+    #[allow(dead_code)] socket_dir: Option<tempfile::TempDir>,
 }
 
-/// The RLM kernel manager: owns one `python -m rlm.repl` subprocess and the
-/// JSON-lines protocol v3 conversation with it.
+/// The RLM kernel manager owns the runtime supervisor and its protocol stream.
 #[derive(Clone)]
 pub struct ReplKernelManager {
     pub(crate) inner: Arc<Inner>,

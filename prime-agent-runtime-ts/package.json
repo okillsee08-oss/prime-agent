@@ -1,0 +1,17 @@
+{
+  "name": "@prime-agent/runtime-ts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "scripts": {
+    "start": "node src/kernel.ts",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "typescript": "5.9.3"
+  }
+}

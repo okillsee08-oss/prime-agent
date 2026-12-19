@@ -589,13 +589,11 @@ async fn start_kernel_impl(
     let snapshot_dir = options.snapshot_dir.clone();
     // The bounded-await default keys on the bash.completed host handler:
     // one source of truth (the registry the daemon registers the notice in).
-    let bootstrap_code = build_rlm_bootstrap_code(
-        &options.python_skills,
-        options
-            .host_handlers
-            .get(BASH_COMPLETED_REQUEST_TYPE)
-            .is_some(),
-    );
+    let bootstrap_code = if options.python.is_some() || !cfg!(unix) {
+        build_rlm_bootstrap_code(&options.python_skills, options.host_handlers.get(BASH_COMPLETED_REQUEST_TYPE).is_some())
+    } else {
+        "globalThis.__prime_agent_kernel__ = { runtime: 'node-typescript', protocol: 3, nodeVersion: process.version };".to_string()
+    };
     let mut env = options.env.clone();
     if let Some(shell_path) = &options.shell_path {
         env.insert(

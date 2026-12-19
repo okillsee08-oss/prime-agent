@@ -24,5 +24,5 @@ jobs:
       - name: Rust kernel integration compile
         run: cargo check -p pa-core --lib
         env:
-          PRIME_AGENT_RUNTIME_SUPERVISOR: $GITHUB_WORKSPACE/target/prime-agent-runtime-supervisor
-          PRIME_AGENT_RUNTIME_DIR: $GITHUB_WORKSPACE/prime-agent-runtime-ts
+          PRIME_AGENT_RUNTIME_SUPERVISOR: ${{ github.workspace }}/target/prime-agent-runtime-supervisor
+          PRIME_AGENT_RUNTIME_DIR: ${{ github.workspace }}/prime-agent-runtime-ts

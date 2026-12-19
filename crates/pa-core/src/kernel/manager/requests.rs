@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     anyhow, json, lock, merge_signals, oneshot, AbortSignal, ActiveExecution, Admission, Arc,
-    AsyncWriteExt, AtomicBool, Duration, ExecBuffers, ExecuteOptions, ExecuteResult, ExecuteStatus,
+    AtomicBool, Duration, ExecBuffers, ExecuteOptions, ExecuteResult, ExecuteStatus,
     Instant, InternalExecuteResult, KernelStartOptions, Mutex, ReplKernelManager, Request,
     DEFAULT_MAX_OUTPUT_CHARS, KERNEL_ABORT_GRACE_MS,
 };

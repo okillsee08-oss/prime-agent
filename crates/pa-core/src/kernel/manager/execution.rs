@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     anyhow, json, live_kernels, lock, parse_sent_agent_message, AbortSignal, ActiveExecution,
-    Admission, Arc, AsyncWriteExt, Duration, ExecuteResult, ExecuteStatus, Inner, Instant,
+    Admission, Arc, Duration, ExecuteResult, ExecuteStatus, Inner, Instant,
     InternalExecuteResult, LateSentAgentMessageCallback, Lifecycle, Signal, Value,
     AGENT_MESSAGE_DISPLAY_MIME, KERNEL_BUSY_AFTER_INTERRUPT_MESSAGE,
     KERNEL_BUSY_BACKGROUND_CELL_MESSAGE, KERNEL_BUSY_INTERRUPT_INTERVAL_MS,

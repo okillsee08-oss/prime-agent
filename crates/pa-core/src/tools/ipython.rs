@@ -200,7 +200,7 @@ pub enum CellStop {
 }
 
 pub fn kernel_restart_notice() -> &'static str {
-    "<ipython_kernel_reset>\nThe Python kernel was restarted after a previous interrupted cell kept running. Variables, imports, async tasks, and open resources from before the restart are no longer available; recreate them before using them.\n</ipython_kernel_reset>"
+    "<typescript_kernel_reset>\nThe TypeScript kernel was restarted after a previous interrupted cell kept running. Variables, imports, async tasks, and open resources from before the restart are no longer available; recreate them before using them.\n</typescript_kernel_reset>"
 }
 
 // Tool definition
@@ -470,7 +470,7 @@ pub fn ipython_tool_schema() -> serde_json::Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "Python code to execute in the persistent Python REPL. Use the target project's own environment for project imports, tests, scripts, CLIs, and dependency checks instead of direct kernel imports."
+                "description": "TypeScript code to execute in the persistent Node.js 26 REPL. Use npm for dependencies and import project packages from the target project. Top-level await is supported."
             },
             "timeout": {
                 "type": "integer",
@@ -499,7 +499,7 @@ fn timeout_arg_ms(params: &serde_json::Value) -> Option<u64> {
 
 #[must_use]
 pub fn ipython_tool_description() -> &'static str {
-    "Execute Python code in a persistent Python REPL. Top-level `await` is supported. Variables, imports, and loaded data persist across calls, and are revived on a best-effort basis when a session is resumed (objects that cannot be serialized are dropped and reported). Long-running cells, awaiting a handle, and waits (`await asyncio.sleep(...)` or `time.sleep(...)`) keep the turn open; prefer `await asyncio.sleep(...)` over blocking `time.sleep(...)` and prefer awaiting handles or completion notices for background work. Run shell commands with `bash('cmd')` / `await bash('cmd')`. Project imports, tests, scripts, CLIs, and dependency checks should run through the target project's own environment."
+    "Execute TypeScript in a persistent Node.js 26 REPL. Top-level await is supported. Variables and imports persist across cells; serializable values are snapshotted when possible. Use standard Node.js APIs, require() for project packages, and npm to manage dependencies. Run shell commands with await bash('cmd'). Do not use Python syntax or Python packages in this kernel."
 }
 
 #[tracing::instrument(
@@ -649,14 +649,14 @@ pub fn create_ipython_tool_definition(_cwd: &str, options: IpythonToolOptions) -
                 let code = params
                     .get("code")
                     .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| anyhow::anyhow!("python_repl tool requires a code string"))?
+                    .ok_or_else(|| anyhow::anyhow!("typescript_repl tool requires a code string"))?
                     .to_string();
                 let stop_cell_id = match params.get("stop_cell") {
                     None | Some(serde_json::Value::Null) => None,
                     Some(serde_json::Value::String(cell_id)) => {
                         (!cell_id.trim().is_empty()).then_some(cell_id.as_str())
                     }
-                    Some(_) => anyhow::bail!("python_repl stop_cell must be a string"),
+                    Some(_) => anyhow::bail!("typescript_repl stop_cell must be a string"),
                 };
                 let stop_note = match stop_cell_id {
                     None => None,
@@ -699,7 +699,7 @@ pub fn create_ipython_tool_definition(_cwd: &str, options: IpythonToolOptions) -
         label: pa_types::ai::PYTHON_TOOL_NAME.to_string(),
         description: ipython_tool_description().to_string(),
         prompt_snippet:
-            "python_repl - persistent Python REPL for code, state, and bash() orchestration"
+            "typescript_repl - persistent TypeScript / Node.js 26 REPL for code, state, and bash() orchestration"
                 .to_string(),
         // The kernel is single-threaded; calls must not run in parallel.
         execution_mode: Some(ExecutionMode::Sequential),
@@ -976,7 +976,7 @@ mod tests {
         .expect_err("non-string stop_cell must fail");
         assert_eq!(
             non_str.to_string(),
-            "python_repl stop_cell must be a string"
+            "typescript_repl stop_cell must be a string"
         );
     }
 

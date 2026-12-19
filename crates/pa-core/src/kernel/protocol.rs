@@ -1,8 +1,7 @@
-//! Wire types of the REPL runtime protocol (version 3).
+//! Wire types for REPL runtime event protocol version 3.
 //!
-//! Requests are newline-delimited JSON objects written to the kernel's stdin; events
-//! arrive as newline-delimited JSON objects on the runtime's private protocol dup of
-//! fd 1. See `prime-agent-runtime/src/rlm/repl.md`.
+//! Unix requests/events cross a private socket as JSON-RPC 2.0 notifications.
+//! The Go supervisor unwraps requests and wraps worker events before this parser.
 
 use serde_json::{json, Value};
 
@@ -179,6 +178,14 @@ impl Event {
 pub fn parse_event(line: &str) -> Result<Event, String> {
     let mut value: Value = serde_json::from_str(line)
         .map_err(|_| format!("unparseable protocol line: {}", clip(line)))?;
+    if value.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
+        let payload = {
+            let object = value.as_object_mut().ok_or_else(|| format!("non-object JSON-RPC event: {}", clip(line)))?;
+            if object.get("method").and_then(Value::as_str) != Some("kernel.event") { return Err(format!("unknown JSON-RPC event method: {}", clip(line))); }
+            object.remove("params").ok_or_else(|| format!("JSON-RPC kernel.event has no params: {}", clip(line)))?
+        };
+        value = payload;
+    }
     // `display` and `host_request` carry bulk `data` payloads (attachments, agent messages); move
     // the field out of the parsed map instead of deep-cloning it out of `value` below. Other kinds
     // and non-object lines keep `Null`.

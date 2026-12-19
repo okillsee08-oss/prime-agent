@@ -3,11 +3,32 @@
 
 use super::{
     anyhow, live_kernels, lock, oneshot, orphan_journal, parse_event, Arc, AsyncReadExt, BufReader,
-    ChildHandle, Duration, ExitInfo, HashMap, Inner, KernelShutdownOptions, KernelStartOptions,
-    Lifecycle, MemoSlot, Mutex, Ordering, Signal, Starting, StderrLog, Write,
+    ChildHandle, ChildTransport, Duration, ExitInfo, HashMap, Inner, KernelShutdownOptions,
+    KernelStartOptions, KernelWriter, Lifecycle, MemoSlot, Mutex, Ordering, Signal, Starting,
+    StderrLog, Write,
     KERNEL_STDERR_LOG_BUDGET_MARKER, MAX_KERNEL_STDERR_CHARS, MAX_KERNEL_STDERR_LOG_BYTES,
     MAX_PROTOCOL_LINE_BYTES, READY_TIMEOUT_MS, REPL_PROTOCOL_VERSION,
 };
+
+
+#[cfg(unix)]
+fn resolve_runtime_supervisor() -> anyhow::Result<std::path::PathBuf> {
+ if let Some(v)=std::env::var_os("PRIME_AGENT_RUNTIME_SUPERVISOR"){let p=std::path::PathBuf::from(v);if p.is_file(){return Ok(p)};return Err(anyhow!("runtime supervisor is not a file: {}",p.display()))}
+ let exe=std::env::current_exe()?;let mut c=Vec::new();if let Some(p)=exe.parent(){c.push(p.join("prime-agent-runtime-supervisor"));c.push(p.join("../prime-agent-runtime-supervisor"));}
+ c.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/prime-agent-runtime-supervisor"));
+ c.into_iter().map(|p|p.canonicalize().unwrap_or(p)).find(|p|p.is_file()).ok_or_else(||anyhow!("prime-agent-runtime-supervisor not found; set PRIME_AGENT_RUNTIME_SUPERVISOR"))
+}
+#[cfg(unix)]
+fn resolve_typescript_runtime_dir() -> anyhow::Result<std::path::PathBuf> {
+ if let Some(v)=std::env::var_os("PRIME_AGENT_RUNTIME_DIR"){let p=std::path::PathBuf::from(v);if p.join("src/kernel.ts").is_file(){return Ok(p)};return Err(anyhow!("runtime directory has no src/kernel.ts: {}",p.display()))}
+ let exe=std::env::current_exe()?;let mut c=Vec::new();if let Some(p)=exe.parent(){c.push(p.join("prime-agent-runtime-ts"));c.push(p.join("../prime-agent-runtime-ts"));}
+ c.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../prime-agent-runtime-ts"));
+ c.into_iter().map(|p|p.canonicalize().unwrap_or(p)).find(|p|p.join("src/kernel.ts").is_file()).ok_or_else(||anyhow!("prime-agent-runtime-ts not found; set PRIME_AGENT_RUNTIME_DIR"))
+}
+#[cfg(unix)]
+async fn connect_runtime_socket(child:&mut tokio::process::Child,path:&std::path::Path)->anyhow::Result<tokio::net::UnixStream>{
+ let deadline=tokio::time::Instant::now()+Duration::from_millis(READY_TIMEOUT_MS);loop{match tokio::net::UnixStream::connect(path).await{Ok(s)=>return Ok(s),Err(e)=>{if let Some(status)=child.try_wait()?{return Err(anyhow!("runtime supervisor exited before socket ready ({status}): {e}"))}if tokio::time::Instant::now()>=deadline{return Err(anyhow!("runtime socket timeout: {e}"))}tokio::time::sleep(Duration::from_millis(20)).await;}}}
+}
 
 impl Inner {
     /// True when a teardown (or newer start) superseded the start that
@@ -169,7 +190,15 @@ impl Inner {
         result
     }
 
-    /// Resolve the interpreter, spawn `python -m rlm.repl`, complete the protocol
+
+    async fn spawn_kernel_child(self:&Arc<Self>,options:&KernelStartOptions)->anyhow::Result<(tokio::process::Child,ChildTransport)>{
+        let cwd=self.options.cwd.clone().unwrap_or(std::env::current_dir()?);let env=kernel_spawn_env(&self.options.env);
+        if let Some(python)=&self.options.python{let mut c=tokio::process::Command::new(python);c.args(["-P","-s","-m","rlm.repl"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).current_dir(&cwd);c.env_clear().envs(env);crate::platform::process::set_no_window(c.as_std_mut());let child=c.spawn().map_err(|e|anyhow!("spawn compatibility Python kernel {}: {e}",python.display()))?;return Ok((child,ChildTransport::Pipes));}
+        #[cfg(unix)]{let supervisor=resolve_runtime_supervisor()?;let runtime=resolve_typescript_runtime_dir()?;let dir=tempfile::Builder::new().prefix("prime-agent-kernel-").tempdir()?;let socket=dir.path().join("kernel.sock");let mut c=tokio::process::Command::new(&supervisor);c.arg("--socket").arg(&socket).arg("--runtime-dir").arg(&runtime).arg("--cwd").arg(&cwd).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).current_dir(&cwd);c.env_clear().envs(env);crate::platform::process::set_new_process_group(c.as_std_mut());let mut child=c.spawn().map_err(|e|anyhow!("spawn runtime supervisor {}: {e}",supervisor.display()))?;match connect_runtime_socket(&mut child,&socket).await{Ok(stream)=>Ok((child,ChildTransport::UnixSocket{stream,socket_dir:dir})),Err(e)=>{let _=child.start_kill();let _=child.wait().await;Err(e)}}}
+        #[cfg(not(unix))]{let _=options;let python=self.resolve_python(options).await?;let mut c=tokio::process::Command::new(&python);c.args(["-P","-s","-m","rlm.repl"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).current_dir(&cwd);c.env_clear().envs(env);crate::platform::process::set_no_window(c.as_std_mut());let child=c.spawn().map_err(|e|anyhow!("spawn compatibility Python kernel {}: {e}",python.display()))?;Ok((child,ChildTransport::Pipes))}
+    }
+
+    /// Start the selected runtime, complete the protocol
     /// handshake, and mark the kernel running.
     async fn spawn_and_handshake(
         self: &Arc<Self>,
@@ -179,70 +208,16 @@ impl Inner {
         // kernel that is still booting.
         live_kernels::add(self);
 
-        let python = match self.resolve_python(options).await {
-            Ok(python) => python,
-            Err(error) => {
-                if self.start_stale(self.current_generation()) {
-                    // Never touch a newer start's state.
-                    return Err(error);
-                }
-                live_kernels::remove(self);
-                let mut g = lock(&self.guarded);
-                if !g.lifecycle.is_shut_down() {
-                    g.lifecycle.transition(Lifecycle::Idle);
-                }
-                return Err(error);
-            }
-        };
         let generation = self.current_generation();
-        if self.start_stale(generation) {
-            return Err(anyhow!("Kernel start superseded"));
-        }
-        if lock(&self.guarded).lifecycle.is_shut_down() {
-            return Err(anyhow!("Kernel was disposed during startup"));
-        }
-
-        let cwd = self.options.cwd.clone();
-        let env = kernel_spawn_env(&self.options.env);
-        let mut command = tokio::process::Command::new(&python);
-        command
-            // `-m` otherwise prepends the project cwd to sys.path, allowing
-            // a repository's `rlm` to run before a prompt.
-            .args(["-P", "-s", "-m", "rlm.repl"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        // Hidden window on Windows (TS `spawnHidden`); the kernel stays in
-        // this process's group - its lifecycle is supervised directly.
-        crate::platform::process::set_no_window(command.as_std_mut());
-        if let Some(cwd) = &cwd {
-            command.current_dir(cwd);
-        }
-        command.env_clear().envs(env);
-        let child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                // Fail a pending start promptly instead of riding out the ready timeout. The
-                // interpreter itself failed to launch, so the memoized runtime-ready result
-                // is stale.
-                crate::kernel::bootstrap::invalidate_runtime_probe_cache();
-                self.append_diagnostic(&format!("spawn error: {error}"));
-                lock(&self.guarded).lifecycle.transition(Lifecycle::Defunct);
-                live_kernels::remove(self);
-                self.cleanup_resources(Signal::Term);
-                return Err(anyhow!(
-                    "failed to spawn kernel python {}: {error}",
-                    python.display()
-                ));
-            }
-        };
-        let pid = child.id().map_or(-1, |p| p as i32);
-        orphan_journal::record_orphan_process_state(pid, true);
+        if self.start_stale(generation) { return Err(anyhow!("Kernel start superseded")); }
+        if lock(&self.guarded).lifecycle.is_shut_down() { return Err(anyhow!("Kernel was disposed during startup")); }
+        let (child,transport)=match self.spawn_kernel_child(options).await{Ok(v)=>v,Err(e)=>{self.append_diagnostic(&format!("runtime spawn error: {e}"));live_kernels::remove(self);let mut g=lock(&self.guarded);if !g.lifecycle.is_shut_down(){g.lifecycle.transition(Lifecycle::Idle);}return Err(e)}};
+        let pid=child.id().map_or(-1,|v|v as i32);orphan_journal::record_orphan_process_state(pid,true);
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<i64>>();
         if let Some(starting) = lock(&self.guarded).lifecycle.starting_mut() {
             starting.ready_tx = Some(ready_tx);
         }
-        self.wire_child(child, generation);
+        self.wire_child(child, generation, transport);
 
         let protocol = match self.wait_for_ready(ready_rx, generation).await {
             Ok(protocol) => protocol,
@@ -319,26 +294,18 @@ impl Inner {
 
     /// Wire the spawned child: protocol reader, stderr tail + log, and the
     /// exit watcher that settles the manager when the process dies.
-    fn wire_child(self: &Arc<Self>, mut child: tokio::process::Child, generation: u64) {
-        let pid = child.id().map_or(-1, |p| p as i32);
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
-        let (exit_tx, exit_rx) = tokio::sync::watch::channel::<Option<ExitInfo>>(None);
-        *lock(&self.child) = Some(ChildHandle {
-            pid,
-            stdin: stdin.clone(),
-            exit_rx,
-        });
-
-        if let Some(stdout) = stdout {
-            // Weak,: the readers stay blocked on the child's pipes, so a strong handle would
-            // outlive every manager clone (#232: a dropped session leaked its live kernel).
-            let inner = Arc::downgrade(self);
-            let stdin_for_error = stdin;
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout);
+    fn wire_child(self:&Arc<Self>,mut child:tokio::process::Child,generation:u64,transport:ChildTransport){
+        let pid=child.id().map_or(-1,|p|p as i32);let stderr=child.stderr.take();
+        let(writer,reader,socket_dir,process_group):(Option<KernelWriter>,Option<Box<dyn super::AsyncRead+Unpin+Send>>,Option<tempfile::TempDir>,bool)=match transport{
+            ChildTransport::Pipes=>(child.stdin.take().map(KernelWriter::Pipe),child.stdout.take().map(|o|Box::new(o) as Box<dyn super::AsyncRead+Unpin+Send>),None,false),
+            #[cfg(unix)] ChildTransport::UnixSocket{stream,socket_dir}=>{let(r,w)=stream.into_split();(Some(KernelWriter::UnixSocket(w)),Some(Box::new(r)),Some(socket_dir),true)}
+        };
+        let writer=Arc::new(tokio::sync::Mutex::new(writer));let(exit_tx,exit_rx)=tokio::sync::watch::channel::<Option<ExitInfo>>(None);
+        *lock(&self.child)=Some(ChildHandle{pid,writer,exit_rx,process_group,socket_dir});
+        if let Some(reader)=reader{
+            let inner=Arc::downgrade(self);
+            tokio::spawn(async move{
+                let mut reader=BufReader::new(reader);
                 // A poisoned child's residue must not grow the buffer again before the protocol
                 // repair kills it: keep draining the pipe and discard.
                 let mut poisoned = false;
@@ -402,10 +369,7 @@ impl Inner {
                                 };
                                 match parse_event(trimmed) {
                                     Ok(event) => inner.handle_event(event),
-                                    Err(reason) => {
-                                        let _ = stdin_for_error;
-                                        inner.fail_protocol_frame(generation, &reason);
-                                    }
+                                    Err(reason) => inner.fail_protocol_frame(generation, &reason),
                                 }
                             }
                             buffered.drain(..consumed);

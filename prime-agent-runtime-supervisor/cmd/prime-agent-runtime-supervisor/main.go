@@ -1,0 +1,4 @@
+package main
+import("flag";"fmt";"os";"path/filepath";"github.com/primeintellect-ai/prime-agent/prime-agent-runtime-supervisor/internal/supervisor")
+func main(){socket:=flag.String("socket","","Unix socket");runtimeDir:=flag.String("runtime-dir",os.Getenv("PRIME_AGENT_RUNTIME_DIR"),"TS runtime directory");cwd:=flag.String("cwd",".","working directory");node:=flag.String("node",os.Getenv("PRIME_AGENT_NODE"),"Node 26 binary");flag.Parse();if *socket==""||*runtimeDir==""{fatal("--socket and --runtime-dir required")};rt,e:=filepath.Abs(*runtimeDir);if e!=nil{fatal("runtime dir: %v",e)};wd,e:=filepath.Abs(*cwd);if e!=nil{fatal("cwd: %v",e)};if e=supervisor.Run(supervisor.Config{SocketPath:*socket,RuntimeDir:rt,WorkingDir:wd,NodePath:*node});e!=nil{fatal("%v",e)}}
+func fatal(f string,a ...any){fmt.Fprintf(os.Stderr,"prime-agent-runtime-supervisor: "+f+"\n",a...);os.Exit(1)}

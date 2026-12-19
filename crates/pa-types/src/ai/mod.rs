@@ -276,11 +276,11 @@ pub struct VideoContent {
 /// File size alone cannot provide a universal upper bound on provider video tokenization.
 pub const VIDEO_ESTIMATED_TOKENS: u64 = 32_768;
 
-pub const PYTHON_TOOL_NAME: &str = "python_repl";
+pub const PYTHON_TOOL_NAME: &str = "typescript_repl";
 
 #[must_use]
 pub fn is_python_tool_name(name: &str) -> bool {
-    matches!(name, PYTHON_TOOL_NAME | "python" | "ipython")
+    matches!(name, PYTHON_TOOL_NAME | "python_repl" | "python" | "ipython")
 }
 
 /// Tool call content block (`type: "toolCall"`).

@@ -108,7 +108,7 @@ pub struct BuildSystemPromptOptions<'a> {
     /// heartbeat firing). The wake-up facts the daemonless line states
     /// must match the embedding's wiring.
     pub daemonless: bool,
-    /// Whether the `python_repl` cell wait budget is armed for this session
+    /// Whether the `typescript_repl` cell wait budget is armed for this session
     /// (a completion lane exists): over-budget cells auto-background and
     /// their completion notice wakes the session. Without it, a daemonless
     /// session's cell-wait line keeps the long-blocking-work warning.
@@ -383,17 +383,17 @@ fn session_role_section(options: &BuildSystemPromptOptions, has_ipython: bool) -
             if options.daemonless && !options.cell_wait_budget {
                 "Do not run long blocking work in a cell; start long Python work as an asyncio task and check on it in later cells."
             } else if options.daemonless {
-                "Long-running cells, awaiting a handle, and waits (`await asyncio.sleep(...)` or `time.sleep(...)`) keep the turn open. Prefer awaiting a handle or waiting for completion notices for background work, and prefer `await asyncio.sleep(...)` over blocking `time.sleep(...)`, because blocking code holds the kernel once the cell is backgrounded, so no other cell can run. A cell that outlives its wait budget auto-backgrounds (it keeps running; nothing is killed) and its completion notice is delivered when it finishes."
+                "Long-running cells, awaiting a handle, and waits (`await new Promise(resolve => setTimeout(resolve, ms))` or `blocking sleep`) keep the turn open. Prefer awaiting a handle or waiting for completion notices for background work, and prefer `await new Promise(resolve => setTimeout(resolve, ms))` over blocking `blocking sleep`, because blocking code holds the kernel once the cell is backgrounded, so no other cell can run. A cell that outlives its wait budget auto-backgrounds (it keeps running; nothing is killed) and its completion notice is delivered when it finishes."
             } else if agent_inbox {
-                "Long-running cells, awaiting a handle, and waits (`await asyncio.sleep(...)` or `time.sleep(...)`) keep the turn open. Prefer awaiting a handle or waiting for completion notices for background work, and prefer `await asyncio.sleep(...)` over blocking `time.sleep(...)`, because blocking code holds the kernel once the cell is backgrounded, so no other cell can run. A user message or incoming harness notice ends the wait early: the cell auto-backgrounds (it keeps running; nothing is killed) and its completion notice is delivered when it finishes (inline at low volume, or via `rlm.inbox.read()` during bursts). A cell that outlives its wait budget auto-backgrounds the same way."
+                "Long-running cells, awaiting a handle, and waits (`await new Promise(resolve => setTimeout(resolve, ms))` or `blocking sleep`) keep the turn open. Prefer awaiting a handle or waiting for completion notices for background work, and prefer `await new Promise(resolve => setTimeout(resolve, ms))` over blocking `blocking sleep`, because blocking code holds the kernel once the cell is backgrounded, so no other cell can run. A user message or incoming harness notice ends the wait early: the cell auto-backgrounds (it keeps running; nothing is killed) and its completion notice is delivered when it finishes (inline at low volume, or via `rlm.inbox.read()` during bursts). A cell that outlives its wait budget auto-backgrounds the same way."
             } else {
-                "Long-running cells, awaiting a handle, and waits (`await asyncio.sleep(...)` or `time.sleep(...)`) keep the turn open. Prefer awaiting a handle or waiting for completion notices for background work, and prefer `await asyncio.sleep(...)` over blocking `time.sleep(...)`, because blocking code holds the kernel once the cell is backgrounded, so no other cell can run. A user message or another incoming message ends the wait early: the cell auto-backgrounds (it keeps running; nothing is killed) and its completion notice is delivered directly when it finishes. A cell that outlives its wait budget auto-backgrounds the same way."
+                "Long-running cells, awaiting a handle, and waits (`await new Promise(resolve => setTimeout(resolve, ms))` or `blocking sleep`) keep the turn open. Prefer awaiting a handle or waiting for completion notices for background work, and prefer `await new Promise(resolve => setTimeout(resolve, ms))` over blocking `blocking sleep`, because blocking code holds the kernel once the cell is backgrounded, so no other cell can run. A user message or another incoming message ends the wait early: the cell auto-backgrounds (it keeps running; nothing is killed) and its completion notice is delivered directly when it finishes. A cell that outlives its wait budget auto-backgrounds the same way."
             }
             .to_string(),
         );
     } else {
         lines.push(
-            "This session has no Python REPL (`python_repl` tool): the programmatic tools described above are unavailable here."
+            "This session has no TypeScript REPL (`typescript_repl` tool): the programmatic tools described above are unavailable here."
                 .to_string(),
         );
     }
@@ -468,7 +468,7 @@ fn format_generic_mcp_guidance(servers: &[String]) -> String {
     let mut lines = vec![
         "# Generic MCP Connections".to_string(),
         String::new(),
-        "Generic MCP connections are accessed through the pre-imported Python `mcp` object in the Python REPL, not as top-level native tool namespaces or installed Python skills.".to_string(),
+        "Generic MCP connections are accessed through the pre-imported Python `mcp` object in the TypeScript REPL, not as top-level native tool namespaces or installed Python skills.".to_string(),
         format!(
             "Enabled generic MCP servers: {}.",
             enabled

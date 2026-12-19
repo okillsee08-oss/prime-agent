@@ -1,0 +1,28 @@
+name: Node TypeScript kernel
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: TypeScript kernel tests
+        working-directory: prime-agent-runtime-ts
+        run: npm install --no-audit --no-fund && npm test
+      - name: Go supervisor tests and build
+        working-directory: prime-agent-runtime-supervisor
+        run: go test ./... && go vet ./... && mkdir -p ../target && go build -o ../target/prime-agent-runtime-supervisor ./cmd/prime-agent-runtime-supervisor
+      - name: Rust kernel integration compile
+        run: cargo check -p pa-core --lib
+        env:
+          PRIME_AGENT_RUNTIME_SUPERVISOR: $GITHUB_WORKSPACE/target/prime-agent-runtime-supervisor
+          PRIME_AGENT_RUNTIME_DIR: $GITHUB_WORKSPACE/prime-agent-runtime-ts
